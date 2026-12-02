@@ -1,0 +1,30 @@
+# Щодня (у робочі дні) забирає справедливу вартість ОВДП від НБУ й кладе її поруч із програмою.
+# No third-party actions: plain git with the workflow's own token, which may only write this repository.
+name: NBU fair values
+on:
+  schedule:
+    - cron: "41 7 * * 1-5"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: fair-values
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch and commit data/fair-values.json
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" repo
+          cd repo
+          python3 -I tools/update_fair_values.py data/fair-values.json
+          if git diff --quiet; then echo "No changes"; exit 0; fi
+          git config user.name "fair-values-bot"
+          git config user.email "fair-values-bot@users.noreply.github.com"
+          git add data/fair-values.json
+          git commit -m "NBU fair values $(date -u +%F)"
+          git push
