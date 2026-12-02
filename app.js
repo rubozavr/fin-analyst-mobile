@@ -2,7 +2,7 @@
 // курсів і переліку ОВДП до НБУ та справедливої вартості ОВДП (публічний файл НБУ, викладений поруч із програмою).
 // Резервна копія — той самий формат, що й у програми на комп'ютері, тож портфель можна переносити туди й назад.
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const KINDS = ["bond", "deposit", "cash", "metal", "stock"];
 const KIND_LABELS = { bond: "Облігації", stock: "Цінні папери", metal: "Метали", deposit: "Депозити", cash: "Валюта" };
 const KIND_ONE = { bond: "ОВДП", stock: "Акція", metal: "Метал", deposit: "Депозит", cash: "Валюта" };
@@ -239,6 +239,62 @@ function normalize(raw) {
 }
 const forExport = ({ id, sales, ...rest }) => (sales?.length ? { ...rest, sales } : rest);
 
+// ---------------------------------------------------------------------------------------------------- sync
+// The computer puts an AES-256-GCM encrypted copy of the portfolio in the owner's GitHub repository; the key and
+// the file name come from the 24-character code shown on the computer (fin_analyst/sync.py does the same).
+
+const SYNC_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const SYNC_SALT = new TextEncoder().encode("fin-analyst-sync-v1");
+const synced = () => Boolean(state.settings.sync?.code);
+function normalizeCode(code) {
+  const t = String(code || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1");
+  if (t.length !== 24 || [...t].some((c) => !SYNC_ALPHABET.includes(c))) throw new Invalid("Код має складатися з 24 символів");
+  return t;
+}
+async function hkdf(code, info, bytes) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(normalizeCode(code)), "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: SYNC_SALT, info: new TextEncoder().encode(info) }, base, bytes * 8));
+}
+const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+async function pullSync({ repo, code }) {
+  if (!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repo || "")) throw new Invalid("Репозиторій: власник/назва");
+  const id = hex(await hkdf(code, "id", 16));
+  const resp = await fetch(`https://api.github.com/repos/${repo}/contents/sync/${id}.json`, {
+    headers: { Accept: "application/vnd.github.raw+json" }, cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer" });
+  if (resp.status === 404) throw new Invalid("Копії ще немає: перевірте репозиторій і код, увімкніть синхронізацію на комп'ютері");
+  if (!resp.ok) throw new Error(`GitHub відповів ${resp.status}`);
+  const box = await resp.json();
+  const key = await crypto.subtle.importKey("raw", await hkdf(code, "key", 32), "AES-GCM", false, ["decrypt"]);
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(box.nonce), additionalData: new TextEncoder().encode(`fin-analyst-sync-v1|${id}`) },
+      key, fromB64(box.data));
+  } catch { throw new Invalid("Не вдалося розшифрувати копію: перевірте код"); }
+  const data = JSON.parse(new TextDecoder().decode(plain));
+  if (data.format !== "fin-analyst-sync" || !Array.isArray(data.backup?.holdings)) throw new Invalid("Невідомий формат копії");
+  if (data.backup.holdings.length > LIMITS.holdings) throw new Invalid("Забагато позицій у копії");
+  const holdings = data.backup.holdings.map((item, i) => {
+    try { return normalize({ ...item, id: undefined }); } catch (err) { throw new Invalid(`Позиція №${i + 1}: ${err.message}`); }
+  });
+  return { holdings, profile: String(data.profile || "").slice(0, 60), exportedAt: String(data.exported_at || "").slice(0, 25) };
+}
+
+async function syncFromComputer(announce = false) {
+  const s = state.settings.sync;
+  if (!s?.code) return;
+  try {
+    const got = await pullSync(s);
+    state.holdings = got.holdings;
+    await save();
+    Object.assign(s, { profile: got.profile, exportedAt: got.exportedAt, checkedAt: Date.now(), error: "" });
+  } catch (err) { s.error = err instanceof Invalid ? err.message : `немає зв'язку (${err.message})`; }
+  await store.set("settings", state.settings);
+  render();
+  if (announce) toast(s.error ? `Не вдалося оновити: ${s.error}` : "Портфель оновлено з комп'ютера");
+}
+
 // ---------------------------------------------------------------------------------------------------- calculations
 
 const soldBy = (h, date) => (h.sales || []).filter((s) => s.date <= date).reduce((sum, s) => sum + s.quantity, 0);
@@ -457,6 +513,19 @@ function viewSettings() {
       <p class="muted small">Курси на ${fmtDate(m.ratesDate)}, справедлива вартість ОВДП на ${fmtDate(m.fairDate)}.
       Ціни акцій і токенів — ручні: вкажіть поточну ціну в картці активу.</p>
       <button class="btn block" id="refresh-now">Оновити зараз</button></section>
+    <h2>Синхронізація з комп'ютером</h2>
+    <section class="panel">${synced() ? `
+      <p class="small">Портфель «${esc(state.settings.sync.profile || "з комп'ютера")}» станом на
+        ${esc(state.settings.sync.exportedAt ? new Date(state.settings.sync.exportedAt).toLocaleString("uk-UA") : "—")}.
+        Змінюйте його на комп'ютері: тут він оновлюється сам, щойно ви відкриваєте програму.</p>
+      ${state.settings.sync.error ? `<p class="error">${esc(state.settings.sync.error)}</p>` : ""}
+      <div class="row"><button class="btn" id="sync-now">Оновити</button><button class="btn danger" id="unpair">Від'єднати</button></div>` : `
+      <p class="small">Щоб портфель з комп'ютера з'являвся тут сам: на комп'ютері «Налаштування» → «Синхронізація з телефоном» →
+        увімкніть і відкрийте «Код для телефона».</p>
+      <label class="field"><span>Репозиторій копії</span><input id="sync-repo" value="${esc(defaultSyncRepo())}" autocomplete="off" autocapitalize="off"></label>
+      <label class="field"><span>Код з комп'ютера</span><input id="sync-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"></label>
+      <div class="error" id="sync-error"></div>
+      <button class="btn primary block" id="pair">Під'єднати</button>`}</section>
     <h2>Резервна копія</h2>
     <section class="panel"><p class="small">Той самий формат, що й у програми на комп'ютері: так портфель переноситься
       між телефоном і комп'ютером. Зберігайте копію в «Файлах» чи iCloud.</p>
@@ -497,7 +566,9 @@ function showGroup(key) {
       <div class="sub">${fmtQty(r.h)} · ${money(r.h.purchase_price, r.h.currency, r.h.purchase_price < 10 ? 4 : 2)}</div></div>
       <div class="right muted">›</div></li>`).join("")}</ul></section>
     ${pays.length ? `<h2>Найближчі виплати</h2><section class="panel"><ul class="list">${pays.map((p) => paymentItem(p, pf.base, pf.toBase)).join("")}</ul></section>` : ""}
-    ${h.kind === "deposit" ? "" : `<button class="btn primary block" id="buy-more">Докупити</button>`}`, (el) => {
+    ${synced() ? `<p class="muted small">Портфель синхронізується з комп'ютера: змінюйте його там.</p>`
+      : h.kind === "deposit" ? "" : `<button class="btn primary block" id="buy-more">Докупити</button>`}`, (el) => {
+    if (synced()) return;
     el.querySelectorAll("[data-edit]").forEach((li) => li.addEventListener("click", () => openForm(state.holdings.find((x) => x.id === li.dataset.edit))));
     el.querySelector("#buy-more")?.addEventListener("click", () => openForm(null, h));
   });
@@ -677,13 +748,41 @@ function render() {
   ticker();
   $("#view").innerHTML = VIEWS[tab]();
   document.querySelectorAll("nav.tabs a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
-  $("#add").classList.toggle("hidden", tab === "settings");
+  $("#add").classList.toggle("hidden", tab === "settings" || synced());  // synced: the portfolio is changed on the computer
   document.querySelectorAll("[data-w]").forEach((el) => { el.style.width = `${Math.max(0, Number(el.dataset.w))}%`; });
   document.querySelectorAll("[data-group]").forEach((li) => li.addEventListener("click", () => showGroup(li.dataset.group)));
   if (tab === "settings") wireSettings();
 }
 
+function defaultSyncRepo() {
+  const owner = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i)?.[1];
+  return owner ? `${owner}/fin-analyst-sync` : "";
+}
+
 function wireSettings() {
+  $("#sync-now")?.addEventListener("click", () => syncFromComputer(true));
+  $("#unpair")?.addEventListener("click", async () => {
+    if (!confirm("Від'єднати від комп'ютера? Портфель лишиться на телефоні, але більше не оновлюватиметься сам.")) return;
+    delete state.settings.sync;
+    await store.set("settings", state.settings);
+    render();
+  });
+  $("#pair")?.addEventListener("click", async () => {
+    const repo = $("#sync-repo").value.trim(), code = $("#sync-code").value;
+    try {
+      normalizeCode(code);
+      if (state.holdings.length && !confirm("Портфель на цьому телефоні буде замінено портфелем з комп'ютера. Продовжити?")) return;
+      const got = await pullSync({ repo, code });
+      state.holdings = got.holdings;
+      await save();
+      state.settings.sync = { repo, code: normalizeCode(code), profile: got.profile, exportedAt: got.exportedAt, checkedAt: Date.now(), error: "" };
+      await store.set("settings", state.settings);
+      render();
+      toast(`Під'єднано: позицій ${got.holdings.length}`);
+    } catch (err) {
+      $("#sync-error").textContent = err instanceof Invalid ? err.message : `Немає зв'язку: ${err.message}`;
+    }
+  });
   document.querySelectorAll("[data-base]").forEach((b) => b.addEventListener("click", async () => {
     state.settings.base = b.dataset.base;
     await store.set("settings", state.settings);
@@ -729,7 +828,8 @@ async function start() {
     navigator.serviceWorker.register("sw.js").catch(() => {});  // works offline once opened
   }
   refresh(false);
+  syncFromComputer(false);
 }
 
-window.FA = { normalize, payments, value, portfolio, depositFlows, addMonths, state }; // for tests
+window.FA = { normalize, payments, value, portfolio, depositFlows, addMonths, state, normalizeCode }; // for tests
 start();
