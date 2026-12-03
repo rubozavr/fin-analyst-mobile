@@ -1,6 +1,6 @@
 {
-  "name": "Фінансовий аналітик",
-  "short_name": "Фінаналітик",
+  "name": "Finscope",
+  "short_name": "Finscope",
   "description": "Облік заощаджень: ОВДП, депозити, валюта, метали, акції. Дані лише на цьому телефоні.",
   "lang": "uk",
   "start_url": "./#overview",

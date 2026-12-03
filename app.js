@@ -1,8 +1,8 @@
-// Фінансовий аналітик для iPhone. Дані лише на цьому телефоні (IndexedDB); у мережу йдуть тільки запити
+// Finscope (фінансовий аналітик) для iPhone. Дані лише на цьому телефоні (IndexedDB); у мережу йдуть тільки запити
 // курсів і переліку ОВДП до НБУ та справедливої вартості ОВДП (публічний файл НБУ, викладений поруч із програмою).
 // Резервна копія — той самий формат, що й у програми на комп'ютері, тож портфель можна переносити туди й назад.
 
-const VERSION = "1.1.2";
+const VERSION = "1.1.3";
 const KINDS = ["bond", "deposit", "cash", "metal", "stock"];
 const KIND_LABELS = { bond: "Облігації", stock: "Цінні папери", metal: "Метали", deposit: "Депозити", cash: "Валюта" };
 const KIND_ONE = { bond: "ОВДП", stock: "Акція", metal: "Метал", deposit: "Депозит", cash: "Валюта" };
@@ -541,7 +541,7 @@ function viewSettings() {
       переліку й справедливої вартості ОВДП — без ваших сум. Якщо видалити програму з екрана телефона, видаляться й
       дані: робіть резервну копію.
       <p><button class="btn danger block" id="wipe">Видалити всі дані</button></p></section>
-    <p class="muted small">Фінансовий аналітик для iPhone, версія ${VERSION}</p>`;
+    <p class="muted small">Finscope для iPhone, версія ${VERSION}</p>`;
 }
 
 // ---------------------------------------------------------------------------------------------------- sheets
@@ -732,7 +732,7 @@ async function importBackup(file) {
   let data;
   try { data = JSON.parse(await file.text()); } catch { throw new Invalid("Це не файл резервної копії (JSON пошкоджений)"); }
   const items = Array.isArray(data) ? data : data?.holdings;
-  if (!Array.isArray(items) || (data.format && data.format !== "fin-analyst-backup")) throw new Invalid("Це не резервна копія «Фінансового аналітика»");
+  if (!Array.isArray(items) || (data.format && data.format !== "fin-analyst-backup")) throw new Invalid("Це не резервна копія Finscope");
   if (items.length > LIMITS.holdings) throw new Invalid(`У файлі понад ${LIMITS.holdings} позицій`);
   const holdings = items.map((item, i) => {
     try { return normalize({ ...item, id: undefined }); } catch (err) { throw new Invalid(`Позиція №${i + 1}: ${err.message}`); }
