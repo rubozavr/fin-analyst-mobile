@@ -2,7 +2,7 @@
 // курсів і переліку ОВДП до НБУ та справедливої вартості ОВДП (публічний файл НБУ, викладений поруч із програмою).
 // Резервна копія — той самий формат, що й у програми на комп'ютері, тож портфель можна переносити туди й назад.
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const KINDS = ["bond", "deposit", "cash", "metal", "stock"];
 const KIND_LABELS = { bond: "Облігації", stock: "Цінні папери", metal: "Метали", deposit: "Депозити", cash: "Валюта" };
 const KIND_ONE = { bond: "ОВДП", stock: "Акція", metal: "Метал", deposit: "Депозит", cash: "Валюта" };
@@ -31,6 +31,11 @@ const today = () => isoDate(new Date());
 const parseISO = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const validISO = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && isoDate(parseISO(s)) === s;
 const days = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000);
+// The computer's limits (models.holding_from_dict): dates are compared as text, which only holds for 4-digit years,
+// and a «31.12.9999» deposit would otherwise be computed month by month for thousands of years.
+const EARLIEST = "1900-01-01", LATEST_MATURITY = "2200-01-01";
+const tomorrow = () => { const d = new Date(); d.setDate(d.getDate() + 1); return isoDate(d); };
+const inRange = (s, latest) => validISO(s) && s >= EARLIEST && s <= latest;
 function addMonths(iso, months) {
   const [y, m, d] = iso.split("-").map(Number);
   const total = y * 12 + (m - 1) + months, ny = Math.floor(total / 12), nm = total - ny * 12;
@@ -218,9 +223,9 @@ function normalize(raw) {
     sales: [],
   };
   if (!CURRENCIES.includes(h.currency)) throw new Invalid("Валюта: невідома");
-  if (!validISO(h.purchase_date)) throw new Invalid("Дата покупки: потрібна дата");
+  if (!inRange(h.purchase_date, tomorrow())) throw new Invalid("Дата покупки: від 1900 року до завтра");
   if (!["pcs", "g", "oz"].includes(h.unit)) throw new Invalid("Одиниця: невідома");
-  if (h.maturity_date != null && !validISO(h.maturity_date)) throw new Invalid("Дата погашення: потрібна дата");
+  if (h.maturity_date != null && !inRange(h.maturity_date, LATEST_MATURITY)) throw new Invalid("Дата погашення: від 1900 до 2200 року");
   if (h.coupon_freq != null && ![0, 1, 2, 4, 12].includes(h.coupon_freq)) throw new Invalid("Купонів на рік: 0, 1, 2, 4 або 12");
   if (h.dividend_freq != null && ![1, 2, 4, 12].includes(h.dividend_freq)) throw new Invalid("Виплат на рік: 1, 2, 4 або 12");
   if (kind === "cash" && !CASH_CURRENCIES.includes(h.symbol)) throw new Invalid("Валюта: оберіть зі списку");
@@ -230,7 +235,7 @@ function normalize(raw) {
   const sales = raw.sales ?? [];
   if (!Array.isArray(sales) || sales.length > LIMITS.sales) throw new Invalid("продажі: забагато записів");
   for (const s of sales) {
-    if (!s || typeof s !== "object" || !validISO(s.date)) throw new Invalid("продаж: потрібна дата");
+    if (!s || typeof s !== "object" || !inRange(s.date, tomorrow())) throw new Invalid("продаж: дата від 1900 року до завтра");
     h.sales.push({ date: s.date, quantity: number(s.quantity, "Продаж", { positive: true }), price: number(s.price, "Ціна продажу"),
       fees: number(s.fees ?? 0, "Комісія продажу"), notes: text(s.notes, 500, "Нотатки") });
   }
@@ -303,7 +308,7 @@ const qtyOn = (h, date) => Math.max(0, h.quantity - (h.sales || []).filter((s) =
 
 function periods(start, end) {
   const out = [];
-  for (let k = 1, prev = start; prev < end; k++) {
+  for (let k = 1, prev = start; prev < end && k <= 12 * 400; k++) {  // a guard: dates are limited to 1900–2200
     const next = addMonths(start, k) < end ? addMonths(start, k) : end;
     out.push([prev, next]);
     prev = next;
@@ -655,7 +660,7 @@ function wireBondPicker(el) {
   const draw = () => {
     const q = search.value.trim().toLowerCase().replace(",", ".");
     const found = bonds.filter(([isin, b]) => !q || `${isin} ${b.rate} ${b.currency} ${fmtDate(b.maturity)}`.toLowerCase().includes(q)).slice(0, 40);
-    list.innerHTML = found.length ? found.map(([isin, b]) => `<button type="button" data-isin="${isin}" class="${form.symbol.value === isin ? "on" : ""}">${esc(bondLabel(isin, b))}</button>`).join("")
+    list.innerHTML = found.length ? found.map(([isin, b]) => `<button type="button" data-isin="${esc(isin)}" class="${form.symbol.value === isin ? "on" : ""}">${esc(bondLabel(isin, b))}</button>`).join("")
       : `<p class="muted small">${bonds.length ? "Нічого не знайдено" : "Перелік НБУ ще не завантажено: заповніть параметри вручну"}</p>`;
   };
   list.addEventListener("click", (e) => {
