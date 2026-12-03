@@ -1,5 +1,5 @@
 // Офлайн: файли програми береться з кешу, дані НБУ — з мережі (застосунок сам зберігає останні в IndexedDB).
-const CACHE = "fin-analyst-1.1.1";
+const CACHE = "fin-analyst-1.1.2";
 const SHELL = ["./", "index.html", "styles.css", "app.js", "manifest.webmanifest", "icons/icon-180.png", "icons/icon-192.png",
   "icons/icon-512.png", "fonts/IBMPlexSans-Regular.woff2", "fonts/IBMPlexSans-Medium.woff2", "fonts/IBMPlexSans-SemiBold.woff2",
   "fonts/IBMPlexSans-Bold.woff2", "fonts/IBMPlexMono-Regular.woff2", "fonts/IBMPlexMono-Medium.woff2", "fonts/IBMPlexMono-SemiBold.woff2"];
